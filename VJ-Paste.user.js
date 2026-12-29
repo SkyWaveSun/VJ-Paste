@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         VJ Paste · 题号速填
 // @namespace    local.castle.vjpaste
-// @version      1.2.0
+// @version      1.3.0
 // @license      GPL-3.0-only
 // @description  点击 VJ 或按 Alt+V，将剪贴板题号转换为 VJudge 标记并插入光标处。
 // @match        https://vjudge.net/*
@@ -17,6 +17,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 (() => {
 'use strict';
+function expandRanges(text){
+    return text.normalize('NFKC').replace(/\b((?:a[brgh]c\d{3}_?|cf\d{1,5}))([a-z])\s*[-~–—至]\s*([a-z])\b/gi,
+        (raw,p,a,b)=>{
+            const len=b.toUpperCase().charCodeAt(0)-a.toUpperCase().charCodeAt(0)+1;
+            return len<2?raw:Array.from({length:len},(_,i)=>p+String.fromCharCode(a.toUpperCase().charCodeAt(0)+i)).join(' ');
+        });
+}
+function simplePaste(text){
+    if(text.length>2048) return;
+    const s=text.trim();
+    if(!/^(?:a[brgh]c\d{3}_?[a-z]\d?|cf\d{1,5}[a-z]\d?|p\d{4,6}|https:\/\/(?:atcoder\.jp\/contests\/[\w-]+\/tasks\/[\w-]+|codeforces\.com\/(?:contest\/\d+\/problem|problemset\/problem\/\d+|gym\/\d+\/problem)\/[a-z]\d*|www\.luogu\.com\.cn\/problem\/P\d{4,6})\/?)$/i.test(s)) return;
+    const ids=problems(s);
+    if(ids.length===1) return ids[0];
+}
 function problems(raw) {
     const s = raw.normalize('NFKC');
     const hits = [];
@@ -126,6 +140,11 @@ nav button:hover{background:#077968}
 #vj{box-shadow:none;padding:10px}
 #history{padding-right:14px}
 section{position:absolute;margin:0}
+input[type=search]{width:100%;padding:8px;margin:8px 0;border:1px solid #9bbfb8;border-radius:8px}
+.row{display:flex;align-items:center;gap:6px}
+.row button:first-child{width:auto;white-space:nowrap;color:#087464}
+.row a{padding:7px;color:#087464;text-decoration:none}
+button:disabled{opacity:.55}
 </style>
 <section hidden><button id="close" aria-label="关闭">×</button><span id="title"></span><main></main></section>
 <nav><b id="grip" title="拖动调整位置">⠿</b><button id="vj" title="插入 VJudge 题号 · Alt+V">VJ 速填</button><button id="history">历史</button></nav>`;
@@ -176,21 +195,101 @@ for(const handle of root.querySelectorAll('#vj,#grip,#title')){
     };
 }
 function remember(value){
-    const ids=value.split(' ');
+    const ids=value.split(/\s+/);
     const data=[...new Set([...ids,...GM_getValue('history',[])])].slice(0,50);
     GM_setValue('history',data);
 }
 function historyView(){
-    const data=GM_getValue('history',[]);
-    show(data.length?'最近使用 · '+data.length+' / 50':'暂无历史记录');
-    if(!data.length) return;
-    button('清空历史',()=>{
-        if(window.confirm('清空所有 VJ 题号记录？')){
+    const search=document.createElement('input');
+    search.type='search';
+    search.placeholder='搜索题号或 OJ，如 arc074a、CF1344';
+    const rows=document.createElement('div');
+    show('收藏与历史');
+    list.append(search,rows);
+    function render(){
+        rows.replaceChildren();
+        const stars=GM_getValue('stars',[]);
+        const ids=[...new Set([...stars,...GM_getValue('history',[])])];
+        const key=s=>s.toLowerCase().replace('codeforces','cf').replace('luogu','洛谷').replace(/[\s_:-]/g,'');
+        for(const id of ids){
+            if(!key(id).includes(key(search.value))) continue;
+            const row=document.createElement('div');
+            row.className='row';
+            const pinned=stars.includes(id);
+            const star=button(pinned?'★':'☆',()=>{
+                const current=GM_getValue('stars',[]);
+                GM_setValue('stars',current.includes(id)?current.filter(x=>x!==id):[id,...current]);
+                render();
+            },row);
+            star.title=pinned?'取消收藏':'收藏';
+            button(id,()=>insert(id),row);
+            const link=document.createElement('a');
+            link.textContent='↗'; link.title='在 VJudge 打开';
+            link.target='_blank'; link.rel='noopener noreferrer';
+            link.href='https://vjudge.net/problem/'+encodeURIComponent(id.slice(9,-1));
+            row.append(link);
+            rows.append(row);
+        }
+        if(!rows.childElementCount) rows.textContent=ids.length?'没有匹配的题号':'暂无记录';
+    }
+    search.oninput=render;
+    render();
+    button('清空历史 · 保留收藏',()=>{
+        if(window.confirm('清空最近使用的题号？收藏会保留。')){
             GM_setValue('history',[]);
-            historyView();
+            render();
         }
     });
-    for(const id of data) button(id,()=>insert(id));
+    const toggle=button('',()=>{
+        GM_setValue('auto',!GM_getValue('auto',false));
+        label();
+    });
+    function label(){toggle.textContent='直接粘贴转换 · '+(GM_getValue('auto',false)?'已开启':'已关闭');}
+    label();
+}
+function batch(ids){
+    show('共 '+ids.length+' 道题 · 点击题号单独插入');
+    const chosen=new Set(ids);
+    let lines=GM_getValue('lines',false);
+    const apply=button('',()=>{
+        if(chosen.size) insert(ids.filter(x=>chosen.has(x)).join(lines?'\n':' '));
+    });
+    const tools=document.createElement('div');
+    tools.className='row';
+    list.append(tools);
+    const boxes=[];
+    const all=button('',()=>{
+        const select=chosen.size!==ids.length;
+        boxes.forEach((box,i)=>{
+            box.checked=select;
+            if(select) chosen.add(ids[i]); else chosen.delete(ids[i]);
+        });
+        refresh();
+    },tools);
+    const format=button('',()=>{
+        lines=!lines;
+        GM_setValue('lines',lines);
+        refresh();
+    },tools);
+    function refresh(){
+        apply.disabled=!chosen.size;
+        apply.textContent='插入所选（'+chosen.size+' / '+ids.length+'）';
+        all.textContent=chosen.size===ids.length?'取消全选':'全选';
+        format.textContent=lines?'分隔方式 · 换行':'分隔方式 · 空格';
+    }
+    for(const id of ids){
+        const row=document.createElement('div');
+        row.className='row';
+        const box=document.createElement('input');
+        box.type='checkbox'; box.checked=true;
+        box.setAttribute('aria-label','选择 '+id);
+        box.onchange=()=>{if(box.checked) chosen.add(id); else chosen.delete(id); refresh();};
+        boxes.push(box);
+        row.append(box);
+        button(id,()=>insert(id),row);
+        list.append(row);
+    }
+    refresh();
 }
 root.querySelector('#history').onclick=e=>{
     if(!e.isTrusted) return;
@@ -206,11 +305,11 @@ GM_registerMenuCommand('重置浮窗位置',()=>{
 let target, selection, serial=0;
 function closePanel(){ serial++; panel.hidden=true; list.replaceChildren(); }
 function show(t){ panel.hidden=false; panel.scrollTop=0; msg.textContent=t; list.replaceChildren(); }
-function button(label,fn){
+function button(label,fn,parent=list){
     const b=document.createElement('button');
     b.textContent=label;
     b.onclick=e=>{if(e.isTrusted) fn();};
-    list.append(b);
+    parent.append(b); return b;
 }
 function capture(){
     target=document.activeElement;
@@ -241,12 +340,11 @@ function insert(value){
     });
 }
 function convert(text){
-    const ids=text.length<=500000 ? problems(text) : [];
+    const ids=text.length<=500000 ? problems(expandRanges(text)) : [];
     if(ids.length===1) return insert(ids[0]);
     if(!ids.length) return manual(text.length>500000?'内容太长，请只粘贴题号附近的文字。':'未识别题号，请粘贴题号或链接。');
-    show('选择要插入的题号（共 '+ids.length+' 道，最多显示 100 道）');
-    if(ids.length<=100) button('全部插入 · 空格分隔',()=>insert(ids.join(' ')));
-    for(const id of ids.slice(0,100)) button(id,()=>insert(id));
+    if(ids.length>200) return manual('超过 200 道题，请分批粘贴。');
+    batch(ids);
 }
 function manual(t){
     show(t);
@@ -276,8 +374,38 @@ async function start(){
 root.addEventListener('mousedown',e=>{if(e.target.closest('button,#grip,#title')) e.preventDefault();});
 root.querySelector('#vj').onclick=e=>{if(e.isTrusted && (!moved || !e.detail)) start();};
 root.querySelector('#close').onclick=closePanel;
+document.addEventListener('paste',e=>{
+    if(!e.isTrusted || !e.cancelable || e.defaultPrevented || !GM_getValue('auto',false)) return;
+    const el=e.target;
+    if(el!==document.activeElement || !(el.localName==='textarea' || el.isContentEditable)) return;
+    if(el.closest('.CodeMirror,.cm-editor,.monaco-editor,.ace_editor,pre,code')) return;
+    const id=simplePaste(e.clipboardData?.getData('text/plain')||'');
+    if(!id) return;
+    const before=el.localName==='textarea'?el.value:el.textContent;
+    const selection=el.localName==='textarea'?el.value.slice(el.selectionStart,el.selectionEnd):window.getSelection().toString();
+    if(before!==selection) return;
+    if(put(id)){
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        closePanel();
+        remember(id);
+    }
+},true);
+function fromSelection(){
+    capture();
+    const t=target;
+    if(!t || t===host) return;
+    const selected=t.localName==='textarea'||(t.localName==='input' && t.type==='text')
+        ?t.value.slice(t.selectionStart,t.selectionEnd):window.getSelection().toString();
+    closePanel();
+    if(selected) convert(selected);
+    else manual('请先选中题号，或在下方粘贴。');
+}
 document.addEventListener('keydown',e=>{
     if(!e.isTrusted || e.repeat || e.isComposing) return;
+    if(e.code==='KeyV' && e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey){
+        e.preventDefault(); fromSelection(); return;
+    }
     if(e.key==='Escape' && !panel.hidden) closePanel();
     if(e.code==='KeyV' && e.altKey && !e.shiftKey && !e.ctrlKey && !e.metaKey){
         e.preventDefault(); start();
