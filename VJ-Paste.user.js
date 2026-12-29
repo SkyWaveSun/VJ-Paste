@@ -2,6 +2,7 @@
 // @name         VJ Paste · 题号速填
 // @namespace    local.castle.vjpaste
 // @version      1.2.0
+// @license      GPL-3.0-only
 // @description  点击 VJ 或按 Alt+V，将剪贴板题号转换为 VJudge 标记并插入光标处。
 // @match        https://vjudge.net/*
 // @match        https://www.vjudge.net/*
@@ -13,6 +14,7 @@
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // ==/UserScript==
+// SPDX-License-Identifier: GPL-3.0-only
 (() => {
 'use strict';
 function problems(raw) {
